@@ -106,7 +106,7 @@
         "default": 60
       },
       "proxy_mode": {
-        "type": "enum",
+        "type": "string",
         "name": "网络代理模式",
         "options": ["auto", "direct", "system"],
         "default": "auto",

@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -188,7 +189,7 @@ async def get_info(bvid: str, cookie: str = "", timeout: float = 60.0,
     }
 
 
-async def _wbi_sign(req: _Requester, bvid: str, cid: int, base_params: dict) -> dict:
+async def _wbi_sign(req: _Requester, base_params: dict) -> dict:
     """WBI 签名：nav 接口取 img/sub key，排序拼接 mix_key 后 md5 出 w_rid。"""
     nav = await req.get_json(f"{API_BASE}/x/web-interface/nav")
     wbi = nav.get("data", {}).get("wbi_img", {})
@@ -210,7 +211,7 @@ async def _get_audio_url(req: _Requester, bvid: str, cid: int) -> str:
     d = await req.get_json(f"{API_BASE}/x/player/playurl", params)
     if d.get("code") != 0:
         d = await req.get_json(f"{API_BASE}/x/player/wbi/playurl",
-                               await _wbi_sign(req, bvid, cid, params))
+                               await _wbi_sign(req, params))
     if d.get("code") != 0:
         raise BiliError(f"获取音频流失败：{_api_err(d.get('code'), d.get('message', ''))}")
     audio = d.get("data", {}).get("dash", {}).get("audio")
@@ -236,12 +237,17 @@ async def download(bvid: str, out_dir, info: dict | None = None, cookie: str = "
     if fpath.exists() and fpath.stat().st_size > 0:
         return str(fpath), info
     url = await _get_audio_url(req, bvid, info["cid"])
+    # 写临时文件 + 原子替换：取消/中断不会留下被当成有效缓存的半截文件
+    part = fpath.with_name(fpath.name + f".part.{os.getpid()}")
     try:
-        await req.stream(url, fpath)
-    except BiliError:
-        # 下载中断时清理半截文件，避免下次误判为有效缓存
+        await req.stream(url, part)
+        if not part.exists() or part.stat().st_size <= 0:
+            raise BiliError("音频下载结果为空")
+        os.replace(part, fpath)
+    except BaseException:
+        # 包括 asyncio.CancelledError（工具超时/插件重载）
         try:
-            fpath.unlink(missing_ok=True)
+            part.unlink(missing_ok=True)
         except Exception:
             pass
         raise
